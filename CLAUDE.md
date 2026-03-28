@@ -1,0 +1,271 @@
+# CLAUDE.md — Hermes Agent Codebase Guide
+
+This file provides AI coding assistants with the essential context needed to work effectively in the Hermes Agent codebase.
+
+> For full developer documentation see `AGENTS.md` and `CONTRIBUTING.md`.
+
+---
+
+## Project Overview
+
+**Hermes Agent** (`hermes-agent` v0.4.0) is a self-improving AI agent framework by Nous Research. It:
+- Runs as a CLI, messaging gateway (15+ platforms), or IDE integration (ACP)
+- Creates and improves skills autonomously from experience
+- Supports any OpenAI-compatible LLM provider
+- Uses a synchronous agent loop with 40+ tools
+
+---
+
+## Development Environment
+
+```bash
+source venv/bin/activate       # ALWAYS activate before running Python
+
+# Install all extras
+uv pip install -e ".[all,dev]"
+uv pip install -e "./mini-swe-agent"
+uv pip install -e "./tinker-atropos"
+```
+
+**Python 3.11+ required.** User config lives in `~/.hermes/` (config.yaml, .env, skills/, memories/, state.db).
+
+---
+
+## Repository Layout
+
+```
+hermes-agent/
+├── run_agent.py          # AIAgent class — core synchronous conversation loop
+├── model_tools.py        # Tool discovery (_discover_tools), handle_function_call()
+├── toolsets.py           # Toolset definitions, _HERMES_CORE_TOOLS list
+├── cli.py                # HermesCLI class — TUI, prompt_toolkit, slash commands
+├── hermes_state.py       # SessionDB — SQLite with FTS5 full-text search
+├── batch_runner.py       # Parallel batch processing
+│
+├── agent/                # Agent internals
+│   ├── prompt_builder.py     # System prompt assembly
+│   ├── context_compressor.py # Auto-summarization at token limits
+│   ├── auxiliary_client.py   # Auxiliary LLM (vision, summarization)
+│   ├── display.py            # KawaiiSpinner, tool output formatting
+│   ├── model_metadata.py     # Context lengths, token estimation
+│   ├── skill_commands.py     # Skill slash commands (CLI + gateway shared)
+│   └── trajectory.py         # Trajectory saving helpers
+│
+├── hermes_cli/           # CLI subcommands and setup
+│   ├── main.py               # Entry point, all `hermes` subcommands
+│   ├── config.py             # DEFAULT_CONFIG, OPTIONAL_ENV_VARS, migration
+│   ├── commands.py           # Central slash command registry (CommandDef)
+│   ├── callbacks.py          # Interactive callbacks (clarify, sudo, approval)
+│   ├── setup.py              # Interactive setup wizard
+│   ├── skin_engine.py        # Data-driven CLI theming
+│   ├── skills_hub.py         # `/skills` slash command (search, browse, install)
+│   └── models.py             # Model catalog, provider model lists
+│
+├── tools/                # Tool implementations (self-registering at import)
+│   ├── registry.py           # Central registry (schemas, handlers, dispatch)
+│   ├── approval.py           # Dangerous command detection
+│   ├── terminal_tool.py      # Terminal orchestration (6 backends)
+│   ├── file_operations.py    # read_file, write_file, search, patch
+│   ├── web_tools.py          # web_search, web_extract
+│   ├── browser_tool.py       # Browserbase automation
+│   ├── delegate_tool.py      # Subagent spawning
+│   ├── code_execution_tool.py# Sandboxed Python execution
+│   ├── mcp_tool.py           # MCP client (~1050 lines)
+│   └── environments/         # Backends: local, docker, ssh, modal, daytona, singularity
+│
+├── gateway/              # Messaging platform gateway
+│   ├── run.py                # GatewayRunner — platform lifecycle, message routing
+│   ├── session.py            # SessionStore — conversation persistence
+│   └── platforms/            # Adapters: telegram, discord, slack, whatsapp, signal, matrix…
+│
+├── acp_adapter/          # ACP server — VS Code / Zed / JetBrains IDE integration
+├── cron/                 # Job scheduling (jobs.py, scheduler.py)
+├── environments/         # RL training environments (Atropos integration)
+├── skills/               # Bundled skills (copied to ~/.hermes/skills/ on install)
+├── optional-skills/      # Official optional skills (not activated by default)
+├── tests/                # Pytest suite (~3000 tests, ~100 test files)
+└── website/              # Docusaurus documentation site
+```
+
+---
+
+## File Dependency Chain
+
+```
+tools/registry.py  (no deps — imported by all tool files)
+       ↑
+tools/*.py         (each calls registry.register() at import time)
+       ↑
+model_tools.py     (imports tools/registry + triggers tool discovery via _discover_tools())
+       ↑
+run_agent.py, cli.py, batch_runner.py, environments/
+```
+
+**Never import `model_tools` or `tools/` in `tools/registry.py` — it is the dependency root.**
+
+---
+
+## Core Concepts
+
+### Agent Loop (run_agent.py)
+
+Entirely synchronous (`run_conversation()` → `_run_agent_loop()`):
+
+```python
+while api_call_count < max_iterations and iteration_budget.remaining > 0:
+    response = client.chat.completions.create(model=model, messages=messages, tools=tool_schemas)
+    if response.tool_calls:
+        for tool_call in response.tool_calls:
+            result = handle_function_call(tool_call.name, tool_call.args, task_id)
+            messages.append(tool_result_message(result))
+        api_call_count += 1
+    else:
+        return response.content
+```
+
+Messages follow OpenAI format. Reasoning content is stored in `assistant_msg["reasoning"]`.
+
+### Tool Registration Pattern
+
+Every tool file self-registers at import time:
+
+```python
+from tools.registry import registry
+
+def my_tool(param: str, task_id: str = None) -> str:
+    return json.dumps({"result": "..."})   # MUST return a JSON string
+
+registry.register(
+    name="my_tool",
+    toolset="my_toolset",
+    schema={...},   # OpenAI function-calling schema
+    handler=lambda args, **kw: my_tool(param=args.get("param"), task_id=kw.get("task_id")),
+    check_fn=lambda: bool(os.getenv("REQUIRED_API_KEY")),
+    requires_env=["REQUIRED_API_KEY"],
+)
+```
+
+### Slash Command Registry
+
+All slash commands are `CommandDef` objects in `hermes_cli/commands.py` → `COMMAND_REGISTRY`. All consumers (CLI, gateway, Telegram bot menu, Slack routing, autocomplete) derive from this single registry automatically.
+
+---
+
+## How to Add Things
+
+### New Tool (3 files)
+
+1. **Create `tools/your_tool.py`** — implement handler, define schema, call `registry.register()`
+2. **Add import** to `_modules` list in `model_tools.py` `_discover_tools()`
+3. **Add to `toolsets.py`** — either `_HERMES_CORE_TOOLS` or a new named toolset
+
+> **Ask first: should this be a skill instead?** Skills (plain text instructions + shell commands) cover 90% of new capabilities and require zero Python. Only write a Tool when you need custom Python integration, auth flows, binary data, streaming, or real-time events.
+
+### New Slash Command (up to 3 files)
+
+1. **Add `CommandDef`** to `COMMAND_REGISTRY` in `hermes_cli/commands.py`
+2. **Add handler** in `HermesCLI.process_command()` in `cli.py`
+3. **If gateway-available**, add handler in `gateway/run.py`
+
+### New Config Option
+
+1. Add to `DEFAULT_CONFIG` in `hermes_cli/config.py`
+2. Bump `_config_version` (currently `5`) to trigger migration for existing users
+
+### New .env Variable
+
+Add to `OPTIONAL_ENV_VARS` in `hermes_cli/config.py`:
+```python
+"MY_API_KEY": {
+    "description": "What it's for",
+    "prompt": "Display label",
+    "url": "https://provider.example/keys",
+    "password": True,
+    "category": "tool",   # provider | tool | messaging | setting
+},
+```
+
+---
+
+## Key Policies
+
+### Prompt Caching — Never Break It
+
+**Do NOT** alter past context mid-conversation, change toolsets mid-conversation, or reload memories/system prompts mid-conversation. Cache-breaking dramatically increases costs. The only intentional context mutation is during context compression.
+
+### Tool Schema Descriptions — No Cross-Tool References
+
+Never mention tools from other toolsets by name in schema descriptions (e.g., `browser_navigate` saying "prefer web_search"). Those tools may be absent. Add cross-references dynamically in `get_tool_definitions()` in `model_tools.py` — see the `browser_navigate` / `execute_code` blocks for the pattern.
+
+### Working Directory
+
+- **CLI**: `os.getcwd()` (current shell directory)
+- **Messaging/Gateway**: `MESSAGING_CWD` env var (defaults to home)
+
+---
+
+## Known Pitfalls
+
+| Pitfall | Fix |
+|---------|-----|
+| `simple_term_menu` — ghosting in tmux/iTerm2 | Use `curses` (stdlib). See `hermes_cli/tools_config.py` |
+| `\033[K` ANSI erase-to-EOL leaks under `prompt_toolkit` as `?[K` | Use space-padding: `f"\r{line}{' ' * pad}"` |
+| `_last_resolved_tool_names` is a process-global in `model_tools.py` | `delegate_tool.py` saves/restores it around subagent runs — be careful with new code that reads this global |
+| Hardcoded `~/.hermes/` paths in tests | Tests use `_isolate_hermes_home` autouse fixture — use `HERMES_HOME` env var instead |
+
+---
+
+## Testing
+
+```bash
+source venv/bin/activate
+python -m pytest tests/ -q                           # Full suite (~3000 tests, ~3 min)
+python -m pytest tests/test_model_tools.py -q        # Toolset resolution
+python -m pytest tests/test_cli_init.py -q           # CLI config loading
+python -m pytest tests/gateway/ -q                   # Gateway tests
+python -m pytest tests/tools/ -q                     # Tool-level tests
+```
+
+**Always run the full suite before pushing.** Integration tests are marked separately and have a 10-minute CI timeout. Tests must not write to `~/.hermes/` — use the `HERMES_HOME` temp dir provided by the autouse fixture.
+
+---
+
+## Code Style
+
+- **PEP 8** — no strict line-length enforcement
+- **Comments**: only for non-obvious intent, trade-offs, or API quirks. Don't narrate what the code does.
+- **Error handling**: catch specific exceptions; log with `logger.warning()` / `logger.error(exc_info=True)`
+- **Cross-platform**: never assume Unix paths or Unix-only tools
+
+---
+
+## Config Loaders (Three Separate Systems)
+
+| Loader | Used by |
+|--------|---------|
+| `load_cli_config()` in `cli.py` | Interactive CLI mode |
+| `load_config()` in `hermes_cli/config.py` | `hermes tools`, `hermes setup` subcommands |
+| Direct YAML load | Gateway (`gateway/run.py`) |
+
+`${ENV_VAR}` substitution is supported in `config.yaml` values.
+
+---
+
+## Skills vs Tools Decision Tree
+
+```
+Does it need custom Python/auth/binary/streaming? → YES → Tool
+                                                  → NO  → Skill
+
+Is the skill broadly useful to most users?        → YES → skills/ (bundled)
+Is it official but niche/heavyweight?             → YES → optional-skills/
+Otherwise                                               → Skills Hub (third-party)
+```
+
+---
+
+## CI/CD
+
+- **Tests**: `.github/workflows/` runs `pytest` on push/PR
+- **Docs**: Docusaurus site deployed from `website/`
+- **Current version**: `0.4.0` (v2026.3.23)
