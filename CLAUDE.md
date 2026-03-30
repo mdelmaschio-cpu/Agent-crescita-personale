@@ -41,15 +41,27 @@ hermes-agent/
 ├── cli.py                # HermesCLI class — TUI, prompt_toolkit, slash commands
 ├── hermes_state.py       # SessionDB — SQLite with FTS5 full-text search
 ├── batch_runner.py       # Parallel batch processing
+├── toolset_distributions.py  # Toolset distribution logic
+├── trajectory_compressor.py  # Context compression for RL trajectories
 │
 ├── agent/                # Agent internals
 │   ├── prompt_builder.py     # System prompt assembly
 │   ├── context_compressor.py # Auto-summarization at token limits
 │   ├── auxiliary_client.py   # Auxiliary LLM (vision, summarization)
+│   ├── anthropic_adapter.py  # Anthropic SDK integration
 │   ├── display.py            # KawaiiSpinner, tool output formatting
 │   ├── model_metadata.py     # Context lengths, token estimation
 │   ├── skill_commands.py     # Skill slash commands (CLI + gateway shared)
-│   └── trajectory.py         # Trajectory saving helpers
+│   ├── trajectory.py         # Trajectory saving helpers
+│   ├── prompt_caching.py     # Prompt cache management
+│   ├── context_references.py # In-context reference tracking
+│   ├── smart_model_routing.py# Dynamic model selection logic
+│   ├── usage_pricing.py      # Token usage and cost tracking
+│   ├── title_generator.py    # Session title generation
+│   ├── insights.py           # Usage insights and analytics
+│   ├── redact.py             # PII/secret redaction helpers
+│   ├── models_dev.py         # Dev/experimental model catalog
+│   └── copilot_acp_client.py # Copilot ACP integration
 │
 ├── hermes_cli/           # CLI subcommands and setup
 │   ├── main.py               # Entry point, all `hermes` subcommands
@@ -59,18 +71,75 @@ hermes-agent/
 │   ├── setup.py              # Interactive setup wizard
 │   ├── skin_engine.py        # Data-driven CLI theming
 │   ├── skills_hub.py         # `/skills` slash command (search, browse, install)
-│   └── models.py             # Model catalog, provider model lists
+│   ├── models.py             # Model catalog, provider model lists
+│   ├── auth.py               # OAuth and login flows
+│   ├── gateway.py            # Gateway subcommands
+│   ├── doctor.py             # Diagnostics and health checks
+│   ├── mcp_config.py         # MCP server configuration
+│   ├── pairing.py            # Device/session pairing
+│   ├── plugins.py            # Plugin loading system
+│   ├── plugins_cmd.py        # Plugin slash commands
+│   ├── tools_config.py       # Interactive tools configuration (curses-based)
+│   ├── skills_config.py      # Skills configuration UI
+│   ├── runtime_provider.py   # Runtime provider selection
+│   ├── env_loader.py         # .env file loading logic
+│   ├── curses_ui.py          # Curses UI primitives
+│   ├── colors.py             # Terminal color utilities
+│   ├── banner.py             # Startup banner rendering
+│   ├── checklist.py          # Interactive checklist UI
+│   ├── clipboard.py          # Clipboard read/write helpers
+│   ├── cron.py               # Cron subcommands
+│   ├── codex_models.py       # Codex/OpenAI model catalog
+│   ├── copilot_auth.py       # GitHub Copilot auth
+│   ├── claw.py               # OpenClaw legacy compat
+│   ├── default_soul.py       # Default personality/system prompt
+│   ├── status.py             # Status display utilities
+│   └── uninstall.py          # Uninstall wizard
 │
 ├── tools/                # Tool implementations (self-registering at import)
 │   ├── registry.py           # Central registry (schemas, handlers, dispatch)
 │   ├── approval.py           # Dangerous command detection
 │   ├── terminal_tool.py      # Terminal orchestration (6 backends)
 │   ├── file_operations.py    # read_file, write_file, search, patch
+│   ├── file_tools.py         # Additional file utilities
 │   ├── web_tools.py          # web_search, web_extract
 │   ├── browser_tool.py       # Browserbase automation
 │   ├── delegate_tool.py      # Subagent spawning
 │   ├── code_execution_tool.py# Sandboxed Python execution
 │   ├── mcp_tool.py           # MCP client (~1050 lines)
+│   ├── memory_tool.py        # Persistent memory management
+│   ├── vision_tools.py       # Image analysis
+│   ├── tts_tool.py           # Text-to-speech (ElevenLabs, edge-tts)
+│   ├── voice_mode.py         # Voice input/output mode
+│   ├── image_generation_tool.py  # FAL.ai image generation
+│   ├── send_message_tool.py  # Cross-platform messaging
+│   ├── session_search_tool.py# FTS5 conversation search
+│   ├── skill_manager_tool.py # Skill management operations
+│   ├── skills_tool.py        # Skill invocation tool
+│   ├── skills_hub.py         # Skills Hub client tool
+│   ├── skills_sync.py        # Skills synchronization
+│   ├── skills_guard.py       # Skill safety validation
+│   ├── todo_tool.py          # Todo list management
+│   ├── clarify_tool.py       # Clarification requests
+│   ├── interrupt.py          # Interrupt/cancel handling
+│   ├── cronjob_tools.py      # Cron job management tools
+│   ├── checkpoint_manager.py # Checkpoint save/restore
+│   ├── process_registry.py   # Background process tracking
+│   ├── honcho_tools.py       # Honcho user modeling tools
+│   ├── homeassistant_tool.py # Home Assistant integration
+│   ├── rl_training_tool.py   # RL training tools
+│   ├── mixture_of_agents_tool.py # MoA orchestration
+│   ├── transcription_tools.py# Audio transcription (faster-whisper)
+│   ├── openrouter_client.py  # OpenRouter API client
+│   ├── mcp_oauth.py          # MCP OAuth helpers
+│   ├── ansi_strip.py         # ANSI code stripping at source
+│   ├── url_safety.py         # URL safety / SSRF protection
+│   ├── tirith_security.py    # Tirith security checks
+│   ├── website_policy.py     # Website access policy
+│   ├── fuzzy_match.py        # Fuzzy string matching utilities
+│   ├── patch_parser.py       # Unified diff / patch parsing
+│   ├── neutts_synth.py       # NeuTTS synthesis
+│   ├── debug_helpers.py      # Debug utilities
 │   └── environments/         # Backends: local, docker, ssh, modal, daytona, singularity
 │
 ├── gateway/              # Messaging platform gateway
@@ -79,11 +148,15 @@ hermes-agent/
 │   └── platforms/            # Adapters: telegram, discord, slack, whatsapp, signal, matrix…
 │
 ├── acp_adapter/          # ACP server — VS Code / Zed / JetBrains IDE integration
+├── acp_registry/         # ACP registry server
 ├── cron/                 # Job scheduling (jobs.py, scheduler.py)
 ├── environments/         # RL training environments (Atropos integration)
+├── honcho_integration/   # Cross-session user modeling (Honcho)
 ├── skills/               # Bundled skills (copied to ~/.hermes/skills/ on install)
 ├── optional-skills/      # Official optional skills (not activated by default)
-├── tests/                # Pytest suite (~3000 tests, ~100 test files)
+├── mini-swe-agent/       # Submodule: terminal execution backend
+├── tinker-atropos/       # Submodule: RL training environments
+├── tests/                # Pytest suite (~325 test files)
 └── website/              # Docusaurus documentation site
 ```
 
@@ -123,7 +196,7 @@ while api_call_count < max_iterations and iteration_budget.remaining > 0:
         return response.content
 ```
 
-Messages follow OpenAI format. Reasoning content is stored in `assistant_msg["reasoning"]`.
+Messages follow OpenAI format. Reasoning content is stored in `assistant_msg["reasoning"]`. A `tool_generation_callback` hook is available for streaming tool output to the UI as it arrives.
 
 ### Tool Registration Pattern
 
@@ -170,7 +243,7 @@ All slash commands are `CommandDef` objects in `hermes_cli/commands.py` → `COM
 ### New Config Option
 
 1. Add to `DEFAULT_CONFIG` in `hermes_cli/config.py`
-2. Bump `_config_version` (currently `5`) to trigger migration for existing users
+2. Bump `_config_version` (currently `10`) to trigger migration for existing users
 
 ### New .env Variable
 
@@ -197,6 +270,13 @@ Add to `OPTIONAL_ENV_VARS` in `hermes_cli/config.py`:
 
 Never mention tools from other toolsets by name in schema descriptions (e.g., `browser_navigate` saying "prefer web_search"). Those tools may be absent. Add cross-references dynamically in `get_tool_definitions()` in `model_tools.py` — see the `browser_navigate` / `execute_code` blocks for the pattern.
 
+### Security
+
+- **SSRF protection** is enforced in `tools/url_safety.py` — all HTTP requests in `web_tools.py` and `vision_tools.py` must pass through it. Do not bypass it.
+- **Shell injection**: use `shlex.split()` and avoid `shell=True`. The `_expand_path` path-suffix injection fix (`73a88a0`) is a known prior vulnerability pattern — don't repeat it.
+- **ANSI stripping**: use `tools/ansi_strip.py` to clean terminal output before passing to the model.
+- **PATH resolution**: macOS Homebrew paths (`/opt/homebrew/bin`, `/usr/local/bin`) are added explicitly for browser and terminal backends — don't assume system PATH is complete.
+
 ### Working Directory
 
 - **CLI**: `os.getcwd()` (current shell directory)
@@ -212,6 +292,8 @@ Never mention tools from other toolsets by name in schema descriptions (e.g., `b
 | `\033[K` ANSI erase-to-EOL leaks under `prompt_toolkit` as `?[K` | Use space-padding: `f"\r{line}{' ' * pad}"` |
 | `_last_resolved_tool_names` is a process-global in `model_tools.py` | `delegate_tool.py` saves/restores it around subagent runs — be careful with new code that reads this global |
 | Hardcoded `~/.hermes/` paths in tests | Tests use `_isolate_hermes_home` autouse fixture — use `HERMES_HOME` env var instead |
+| Stale memory overwrites in gateway | Flush agent pattern (`48b5bc6`) — don't write memory without checking for concurrent updates |
+| `config.yaml` errors silently swallowed | Now logs a warning (`f9c2565`) — always propagate config parse errors |
 
 ---
 
@@ -219,7 +301,7 @@ Never mention tools from other toolsets by name in schema descriptions (e.g., `b
 
 ```bash
 source venv/bin/activate
-python -m pytest tests/ -q                           # Full suite (~3000 tests, ~3 min)
+python -m pytest tests/ -q                           # Full suite (~325 test files, ~3 min)
 python -m pytest tests/test_model_tools.py -q        # Toolset resolution
 python -m pytest tests/test_cli_init.py -q           # CLI config loading
 python -m pytest tests/gateway/ -q                   # Gateway tests
@@ -266,6 +348,6 @@ Otherwise                                               → Skills Hub (third-pa
 
 ## CI/CD
 
-- **Tests**: `.github/workflows/` runs `pytest` on push/PR
-- **Docs**: Docusaurus site deployed from `website/`
+- **Tests**: `.github/workflows/tests.yml` runs `pytest tests/ -q --ignore=tests/integration -n auto` on push/PR; 10-minute timeout; cancels in-progress runs on same branch
+- **Docs**: Docusaurus site deployed from `website/` via `deploy-site.yml`
 - **Current version**: `0.4.0` (v2026.3.23)
