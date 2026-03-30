@@ -4170,12 +4170,11 @@ class AIAgent:
         )
 
         # Provider preferences (only, ignore, order, sort) are OpenRouter-
-        # specific.  Only send to OpenRouter-compatible endpoints.
-        # TODO: Nous Portal will add transparent proxy support — re-enable
-        # for _is_nous when their backend is updated.
-        if provider_preferences and _is_openrouter:
-            extra_body["provider"] = provider_preferences
+        # specific.  Send to OpenRouter-compatible endpoints and Nous Portal
+        # (which now supports transparent proxy forwarding).
         _is_nous = "nousresearch" in self._base_url_lower
+        if provider_preferences and (_is_openrouter or _is_nous):
+            extra_body["provider"] = provider_preferences
 
         if self._supports_reasoning_extra_body():
             if _is_github_models:
