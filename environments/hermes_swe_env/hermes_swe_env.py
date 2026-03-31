@@ -32,6 +32,7 @@ Usage:
 import logging
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -46,7 +47,7 @@ from atroposlib.envs.base import ScoredDataGroup
 from atroposlib.envs.server_handling.server_manager import APIServerConfig
 from atroposlib.type_definitions import Item
 
-from environments.agent_loop import AgentResult
+from environments.agent_loop import AgentResult, HermesAgentLoop
 from environments.hermes_base_env import HermesAgentBaseEnv, HermesAgentEnvConfig
 from environments.tool_context import ToolContext
 
@@ -194,16 +195,110 @@ class HermesSweEnv(HermesAgentBaseEnv):
 
     async def evaluate(self, *args, **kwargs):
         """
-        Run evaluation on a held-out set.
+        Run evaluation on a sample of the dataset.
 
-        Override for dataset-specific evaluation logic.
+        Runs the agent on the first 10 items (or fewer if the dataset is smaller),
+        computes per-item rewards, and logs pass_rate and avg_reward metrics.
         """
-        start_time = time.time()
-        end_time = time.time()
+        if not self.dataset:
+            logger.warning("No dataset loaded; skipping evaluation.")
+            return
 
-        eval_metrics = {"eval/placeholder": 0.0}
+        start_time = time.time()
+        eval_size = min(10, len(self.dataset))
+        eval_items = [self.dataset[i] for i in range(eval_size)]
+
+        tools, valid_names = self._resolve_tools_for_group()
+        samples = []
+        reward_buf_before = len(self.reward_buffer)
+
+        for i, item in enumerate(eval_items):
+            task_id = str(uuid.uuid4())
+            logger.info(
+                "Eval [%d/%d]: %s...",
+                i + 1,
+                eval_size,
+                str(item.get(self.config.prompt_field, ""))[:60],
+            )
+
+            try:
+                messages: List[Dict[str, Any]] = []
+                if self.config.system_prompt:
+                    messages.append({"role": "system", "content": self.config.system_prompt})
+                messages.append({"role": "user", "content": self.format_prompt(item)})
+
+                agent = HermesAgentLoop(
+                    server=self.server,
+                    tool_schemas=tools,
+                    valid_tool_names=valid_names,
+                    max_turns=self.config.max_agent_turns,
+                    task_id=task_id,
+                    temperature=0.0,
+                    max_tokens=self.config.max_token_length,
+                    extra_body=self.config.extra_body,
+                )
+                result = await agent.run(messages)
+
+                ctx = ToolContext(task_id)
+                try:
+                    reward = await self.compute_reward(item, result, ctx)
+                finally:
+                    ctx.cleanup()
+
+                final_response = ""
+                for msg in reversed(result.messages):
+                    if msg.get("role") == "assistant" and msg.get("content"):
+                        final_response = msg["content"]
+                        break
+
+                samples.append(
+                    {
+                        "prompt": str(item.get(self.config.prompt_field, ""))[:200],
+                        "response": final_response[:500],
+                        "reward": reward,
+                        "turns": result.turns_used,
+                    }
+                )
+                logger.info("  → reward=%.2f, turns=%d", reward, result.turns_used)
+
+            except Exception as e:
+                logger.error("Eval error for item %d: %s", i + 1, e)
+                samples.append(
+                    {
+                        "prompt": str(item.get(self.config.prompt_field, ""))[:200],
+                        "response": f"ERROR: {e}",
+                        "reward": 0.0,
+                        "turns": 0,
+                    }
+                )
+
+        # Roll back any reward_buffer entries added during eval to avoid
+        # polluting training statistics with eval rollouts.
+        del self.reward_buffer[reward_buf_before:]
+
+        end_time = time.time()
+        rewards = [s["reward"] for s in samples]
+        n = len(samples)
+        pass_rate = sum(1 for r in rewards if r == 1.0) / n if n else 0.0
+        avg_reward = sum(rewards) / n if n else 0.0
+
+        eval_metrics = {
+            "eval/pass_rate": pass_rate,
+            "eval/avg_reward": avg_reward,
+            "eval/n_items": n,
+            "eval/evaluation_time_seconds": end_time - start_time,
+        }
+
+        logger.info(
+            "Eval complete — pass_rate=%.1f%%, avg_reward=%.3f (%d items)",
+            pass_rate * 100,
+            avg_reward,
+            n,
+        )
+
         await self.evaluate_log(
             metrics=eval_metrics,
+            samples=samples,
             start_time=start_time,
             end_time=end_time,
         )
