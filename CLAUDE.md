@@ -346,8 +346,163 @@ Otherwise                                               → Skills Hub (third-pa
 
 ---
 
+## Entry Points & Common Usage
+
+**Installed scripts** (from `pyproject.toml`):
+```
+hermes          → hermes_cli.main:main       (interactive CLI / TUI)
+hermes-agent    → run_agent:main             (standalone agent API)
+hermes-acp      → acp_adapter.entry:main     (IDE integration via ACP)
+```
+
+**Common CLI commands**:
+```bash
+hermes                    # Interactive TUI (default)
+hermes -q "Question"      # One-shot query
+hermes model              # Switch LLM provider / model
+hermes setup              # Interactive configuration wizard
+hermes gateway start      # Start messaging platform gateway
+hermes tools              # Enable/disable tools (curses UI)
+hermes skills browse      # Search/install skills from Skills Hub
+hermes doctor             # Diagnostics and health checks
+```
+
+---
+
+## Gateway — Supported Messaging Platforms
+
+`gateway/platforms/` contains adapters for 15+ platforms:
+
+| Platform | File |
+|----------|------|
+| Telegram | `telegram.py` |
+| Discord | `discord.py` |
+| Slack | `slack.py` |
+| WhatsApp (Cloud API) | `whatsapp.py` |
+| Signal | `signal.py` |
+| Matrix / Element | `matrix.py` |
+| Email (IMAP/SMTP) | `email.py` |
+| SMS | `sms.py` |
+| DingTalk | `dingtalk.py` |
+| Mattermost | `mattermost.py` |
+| WebHook | `webhook.py` |
+| REST API server | `api_server.py` |
+| + more | — |
+
+All platforms share `gateway/session.py` (`SessionStore`) for conversation persistence and `gateway/run.py` (`GatewayRunner`) for lifecycle management. Working directory is controlled by `MESSAGING_CWD` (defaults to `$HOME`).
+
+---
+
+## Bundled Skills
+
+`skills/` contains 27 categories copied to `~/.hermes/skills/` on install. Each skill has `SKILL.md` (LLM instructions) + `commands.sh` (shell commands) + optional `.RULES`.
+
+| Category | Skills |
+|----------|--------|
+| `github/` | PR review, branch management, issue handling |
+| `productivity/` | Email, calendar, Notion, document management |
+| `software-development/` | Docker, linting, testing, CI/CD, deployment |
+| `research/` | arXiv, academic papers, knowledge synthesis |
+| `data-science/` | Pandas, visualization, data analysis |
+| `apple/`, `media/`, `music-creation/` | macOS/media-specific utilities |
+| `gaming/`, `leisure/` | Entertainment and hobby-oriented skills |
+
+`optional-skills/` holds official but niche/heavyweight integrations (blockchain, health, security, MCP-heavy) — not activated by default, discoverable via `hermes skills browse`.
+
+**Skills Decision Tree**:
+```
+Does it need custom Python / auth / binary / streaming?  → YES → Tool
+                                                         → NO  → Skill
+
+Is the skill broadly useful to most users?               → YES → skills/ (bundled)
+Is it official but niche or heavyweight?                 → YES → optional-skills/
+Otherwise                                                      → Skills Hub (third-party)
+```
+
+---
+
+## Async Tools in a Synchronous Loop
+
+The core agent loop is entirely synchronous. Tools that require async code use a thread-local event loop bridge:
+
+```python
+# Pattern used inside tools/
+import asyncio
+
+def _run_async(coro):
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                return pool.submit(asyncio.run, coro).result()
+        return loop.run_until_complete(coro)
+    except RuntimeError:
+        return asyncio.run(coro)
+```
+
+Do not add `async def` to tool handlers — the synchronous boundary is intentional.
+
+---
+
+## Dependencies Summary
+
+**Core** (always installed):
+- LLM APIs: `openai`, `anthropic>=0.39.0`
+- Web: `firecrawl-py`, `parallel-web>=0.4.2`, `httpx`, `requests`
+- TUI: `prompt_toolkit`, `rich`
+- Config: `pyyaml`, `python-dotenv`, `pydantic>=2.0`
+- Auth: `PyJWT[crypto]`
+- Speech: `edge-tts`, `faster-whisper>=1.0.0`
+- Image gen: `fal-client`
+- Utils: `fire`, `tenacity`, `jinja2`, `typer`, `platformdirs`, `litellm>=1.75.5`
+
+**Optional extras** (`uv pip install -e ".[extra]"`):
+| Extra | Installs |
+|-------|---------|
+| `[modal]` | `swe-rex[modal]` — Modal serverless backend |
+| `[daytona]` | `daytona` — Daytona serverless backend |
+| `[messaging]` | `python-telegram-bot`, `discord.py`, `slack-bolt`, `aiohttp` |
+| `[cron]` | `croniter` — Job scheduling |
+| `[tts-premium]` | `elevenlabs` — Premium TTS |
+| `[voice]` | `sounddevice`, `numpy` — Voice input/output |
+| `[mcp]` | `mcp>=1.2.0` — Model Context Protocol |
+| `[rl]` | `atroposlib`, `tinker`, `fastapi`, `uvicorn`, `wandb` |
+| `[all,dev]` | All extras + `pytest`, `pytest-xdist`, `pytest-asyncio` |
+
+**Node.js** (`package.json`): `agent-browser ^0.13.0` — required for Browserbase automation (`tools/browser_tool.py`). Node ≥ 18 required.
+
+---
+
+## Test Organization
+
+```
+tests/
+├── test_*.py               # ~50 root-level tests (agent loop, CLI, model tools, etc.)
+├── agent/                  # Agent internals (prompt builder, compressor, etc.)
+├── tools/                  # Tool-level tests (one file per tool)
+├── gateway/                # Platform adapter tests (20+ files)
+├── hermes_cli/             # CLI config, setup wizard, auth
+├── skills/                 # Skill invocation tests
+├── cron/                   # Scheduling tests
+├── honcho_integration/     # User modeling
+├── acp/                    # IDE integration
+├── integration/            # External API tests — excluded from CI via -m not integration
+└── fakes/                  # Shared mock objects and fixtures
+```
+
+Key fixture: `_isolate_hermes_home` (autouse) — redirects `HERMES_HOME` to a temp dir. **Never write to `~/.hermes/` in tests.**
+
+```bash
+# CI command (from tests.yml)
+pytest tests/ -q --ignore=tests/integration --tb=short -n auto
+```
+
+---
+
 ## CI/CD
 
 - **Tests**: `.github/workflows/tests.yml` runs `pytest tests/ -q --ignore=tests/integration -n auto` on push/PR; 10-minute timeout; cancels in-progress runs on same branch
 - **Docs**: Docusaurus site deployed from `website/` via `deploy-site.yml`
+- **CI env vars**: `OPENROUTER_API_KEY=""`, `OPENAI_API_KEY=""`, `NOUS_API_KEY=""` — intentionally empty to prevent real API calls in tests
 - **Current version**: `0.4.0` (v2026.3.23)
