@@ -9,7 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from gateway.config import Platform
-from tools.send_message_tool import _send_telegram, _send_to_platform, send_message_tool
+from tools.send_message_tool import (
+    _send_telegram,
+    _send_to_platform,
+    _send_matrix,
+    _send_mattermost,
+    _send_homeassistant,
+    send_message_tool,
+)
 
 
 def _run_async_immediately(coro):
@@ -504,3 +511,289 @@ class TestSendTelegramHtmlDetection:
         assert bot.send_message.await_count == 2
         second_call = bot.send_message.await_args_list[1].kwargs
         assert second_call["parse_mode"] is None
+
+
+# ---------------------------------------------------------------------------
+# Matrix sender
+# ---------------------------------------------------------------------------
+
+
+class TestSendMatrix:
+    def _make_resp(self, status, json_data=None, text_data=None):
+        resp = AsyncMock()
+        resp.status = status
+        resp.json = AsyncMock(return_value=json_data or {})
+        resp.text = AsyncMock(return_value=text_data or "")
+        return resp
+
+    def test_success(self):
+        resp = self._make_resp(200, {"event_id": "$evt1"})
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.put = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_matrix(
+                    {"homeserver": "https://matrix.example.com"},
+                    "tok",
+                    "!room:example.com",
+                    "hello",
+                )
+            )
+
+        assert result["success"] is True
+        assert result["platform"] == "matrix"
+        assert result["message_id"] == "$evt1"
+
+    def test_api_error_returns_error(self):
+        resp = self._make_resp(403, text_data="Forbidden")
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.put = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_matrix({"homeserver": "https://matrix.example.com"}, "tok", "!r:s", "hi")
+            )
+
+        assert "error" in result
+        assert "403" in result["error"]
+
+    def test_missing_homeserver_returns_error(self):
+        with patch.dict(os.environ, {}, clear=False):
+            result = asyncio.run(_send_matrix({}, "", "!r:s", "hi"))
+        assert "error" in result
+        assert "homeserver" in result["error"].lower()
+
+    def test_missing_token_returns_error(self):
+        result = asyncio.run(
+            _send_matrix({"homeserver": "https://matrix.example.com"}, "", "!r:s", "hi")
+        )
+        assert "error" in result
+        assert "token" in result["error"].lower() or "access" in result["error"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Mattermost sender
+# ---------------------------------------------------------------------------
+
+
+class TestSendMattermost:
+    def _make_resp(self, status, json_data=None, text_data=None):
+        resp = AsyncMock()
+        resp.status = status
+        resp.json = AsyncMock(return_value=json_data or {})
+        resp.text = AsyncMock(return_value=text_data or "")
+        return resp
+
+    def test_success(self):
+        resp = self._make_resp(201, {"id": "post123"})
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_mattermost(
+                    {"url": "https://mm.example.com"},
+                    "mytoken",
+                    "channel_abc",
+                    "hello mattermost",
+                )
+            )
+
+        assert result["success"] is True
+        assert result["platform"] == "mattermost"
+        assert result["message_id"] == "post123"
+
+    def test_api_error_returns_error(self):
+        resp = self._make_resp(400, text_data="Bad Request")
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_mattermost({"url": "https://mm.example.com"}, "tok", "ch", "hi")
+            )
+
+        assert "error" in result
+        assert "400" in result["error"]
+
+    def test_missing_url_returns_error(self):
+        with patch.dict(os.environ, {}, clear=False):
+            result = asyncio.run(_send_mattermost({}, "tok", "ch", "hi"))
+        assert "error" in result
+        assert "MATTERMOST_URL" in result["error"]
+
+    def test_missing_token_returns_error(self):
+        result = asyncio.run(_send_mattermost({"url": "https://mm.example.com"}, "", "ch", "hi"))
+        assert "error" in result
+        assert "MATTERMOST_TOKEN" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# HomeAssistant sender
+# ---------------------------------------------------------------------------
+
+
+class TestSendHomeAssistant:
+    def _make_resp(self, status, text_data=""):
+        resp = AsyncMock()
+        resp.status = status
+        resp.text = AsyncMock(return_value=text_data)
+        return resp
+
+    def test_success(self):
+        resp = self._make_resp(200)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_homeassistant(
+                    {"url": "http://homeassistant.local:8123"},
+                    "myhatoken",
+                    "hermes_notif",
+                    "hello home assistant",
+                )
+            )
+
+        assert result["success"] is True
+        assert result["platform"] == "homeassistant"
+        assert result["message_id"] is not None
+
+        # Verify notification_id was set in the POST payload
+        call_kwargs = session.post.call_args.kwargs
+        assert call_kwargs["json"]["notification_id"] == "hermes_notif"
+        assert call_kwargs["json"]["message"] == "hello home assistant"
+
+    def test_api_error_returns_error(self):
+        resp = self._make_resp(401, "Unauthorized")
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            result = asyncio.run(
+                _send_homeassistant({"url": "http://ha.local:8123"}, "tok", "nid", "hi")
+            )
+
+        assert "error" in result
+        assert "401" in result["error"]
+
+    def test_missing_token_returns_error(self):
+        with patch.dict(os.environ, {}, clear=False):
+            result = asyncio.run(_send_homeassistant({}, "", "nid", "hi"))
+        assert "error" in result
+        assert "HASS_TOKEN" in result["error"]
+
+    def test_uses_env_url_fallback(self):
+        resp = self._make_resp(200)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.post = MagicMock(return_value=ctx)
+        session_ctx = MagicMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aiohttp.ClientSession", return_value=session_ctx), \
+             patch.dict(os.environ, {"HASS_URL": "http://custom-ha:8123"}, clear=False):
+            asyncio.run(_send_homeassistant({}, "tok", "nid", "hi"))
+
+        call_url = session.post.call_args.args[0]
+        assert "custom-ha:8123" in call_url
+
+
+# ---------------------------------------------------------------------------
+# _send_to_platform dispatch for new platforms
+# ---------------------------------------------------------------------------
+
+
+class TestSendToPlatformNewPlatforms:
+    def test_matrix_dispatches_to_send_matrix(self):
+        send = AsyncMock(return_value={"success": True, "platform": "matrix", "message_id": "$e"})
+        pconfig = SimpleNamespace(enabled=True, token="tok", extra={"homeserver": "https://matrix.org"})
+        with patch("tools.send_message_tool._send_matrix", send):
+            result = asyncio.run(
+                _send_to_platform(Platform.MATRIX, pconfig, "!room:matrix.org", "hello")
+            )
+        assert result["success"] is True
+        send.assert_awaited_once_with(
+            {"homeserver": "https://matrix.org"}, "tok", "!room:matrix.org", "hello"
+        )
+
+    def test_mattermost_dispatches_to_send_mattermost(self):
+        send = AsyncMock(return_value={"success": True, "platform": "mattermost", "message_id": "p1"})
+        pconfig = SimpleNamespace(enabled=True, token="tok", extra={"url": "https://mm.corp.com"})
+        with patch("tools.send_message_tool._send_mattermost", send):
+            result = asyncio.run(
+                _send_to_platform(Platform.MATTERMOST, pconfig, "channelid", "hello")
+            )
+        assert result["success"] is True
+        send.assert_awaited_once_with(
+            {"url": "https://mm.corp.com"}, "tok", "channelid", "hello"
+        )
+
+    def test_homeassistant_dispatches_to_send_homeassistant(self):
+        send = AsyncMock(return_value={"success": True, "platform": "homeassistant", "message_id": "abc"})
+        pconfig = SimpleNamespace(
+            enabled=True, token="hatoken", extra={"url": "http://ha.local:8123"}
+        )
+        with patch("tools.send_message_tool._send_homeassistant", send):
+            result = asyncio.run(
+                _send_to_platform(Platform.HOMEASSISTANT, pconfig, "notif_id", "hello HA")
+            )
+        assert result["success"] is True
+        send.assert_awaited_once_with(
+            {"url": "http://ha.local:8123"}, "hatoken", "notif_id", "hello HA"
+        )
+
+    def test_dingtalk_returns_helpful_error(self):
+        pconfig = SimpleNamespace(enabled=True, token=None, extra={})
+        result = asyncio.run(
+            _send_to_platform(Platform.DINGTALK, pconfig, "chat123", "hello")
+        )
+        assert "error" in result
+        assert "gateway" in result["error"].lower() or "session" in result["error"].lower()

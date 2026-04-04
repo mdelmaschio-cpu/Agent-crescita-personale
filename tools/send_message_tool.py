@@ -287,6 +287,9 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         Platform.TELEGRAM: TelegramAdapter.MAX_MESSAGE_LENGTH,
         Platform.DISCORD: DiscordAdapter.MAX_MESSAGE_LENGTH,
         Platform.SLACK: SlackAdapter.MAX_MESSAGE_LENGTH,
+        Platform.MATRIX: 4000,
+        Platform.MATTERMOST: 4000,
+        Platform.HOMEASSISTANT: 4096,
     }
 
     # Smart-chunk the message to fit within platform limits.
@@ -343,6 +346,21 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
             result = await _send_email(pconfig.extra, chat_id, chunk)
         elif platform == Platform.SMS:
             result = await _send_sms(pconfig.api_key, chat_id, chunk)
+        elif platform == Platform.MATRIX:
+            result = await _send_matrix(pconfig.extra, pconfig.token, chat_id, chunk)
+        elif platform == Platform.MATTERMOST:
+            result = await _send_mattermost(pconfig.extra, pconfig.token, chat_id, chunk)
+        elif platform == Platform.HOMEASSISTANT:
+            result = await _send_homeassistant(pconfig.extra, pconfig.token, chat_id, chunk)
+        elif platform == Platform.DINGTALK:
+            result = {
+                "error": (
+                    "DingTalk proactive messaging is not available via send_message. "
+                    "DingTalk replies are delivered via session webhooks that are only "
+                    "present in active gateway conversations. Start the gateway and "
+                    "respond within an existing DingTalk chat instead."
+                )
+            }
         else:
             result = {"error": f"Direct sending not yet implemented for {platform.value}"}
 
@@ -664,6 +682,124 @@ async def _send_sms(auth_token, chat_id, message):
                 return {"success": True, "platform": "sms", "chat_id": chat_id, "message_id": msg_sid}
     except Exception as e:
         return {"error": f"SMS send failed: {e}"}
+
+
+async def _send_matrix(extra, token, chat_id, message):
+    """Send via Matrix Client-Server REST API (no matrix-nio required)."""
+    try:
+        import aiohttp
+    except ImportError:
+        return {"error": "aiohttp not installed. Run: pip install aiohttp"}
+    import uuid
+    from urllib.parse import quote
+
+    homeserver = (extra.get("homeserver", "") or os.getenv("MATRIX_HOMESERVER", "")).rstrip("/")
+    access_token = token or os.getenv("MATRIX_ACCESS_TOKEN", "")
+
+    if not homeserver:
+        return {"error": "Matrix homeserver not configured (MATRIX_HOMESERVER)"}
+    if not access_token:
+        return {"error": "Matrix access token not configured (MATRIX_ACCESS_TOKEN)"}
+
+    txn_id = uuid.uuid4().hex
+    room_id_encoded = quote(chat_id, safe="")
+    url = f"{homeserver}/_matrix/client/v3/rooms/{room_id_encoded}/send/m.room.message/{txn_id}"
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+    payload = {"msgtype": "m.text", "body": message}
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.put(url, headers=headers, json=payload) as resp:
+                if resp.status in (200, 201):
+                    data = await resp.json()
+                    return {
+                        "success": True,
+                        "platform": "matrix",
+                        "chat_id": chat_id,
+                        "message_id": data.get("event_id"),
+                    }
+                body = await resp.text()
+                return {"error": f"Matrix API error ({resp.status}): {body}"}
+    except Exception as e:
+        return {"error": f"Matrix send failed: {e}"}
+
+
+async def _send_mattermost(extra, token, chat_id, message):
+    """Send via Mattermost REST API v4."""
+    try:
+        import aiohttp
+    except ImportError:
+        return {"error": "aiohttp not installed. Run: pip install aiohttp"}
+
+    base_url = (extra.get("url", "") or os.getenv("MATTERMOST_URL", "")).rstrip("/")
+    mm_token = token or os.getenv("MATTERMOST_TOKEN", "")
+
+    if not base_url:
+        return {"error": "Mattermost URL not configured (MATTERMOST_URL)"}
+    if not mm_token:
+        return {"error": "Mattermost token not configured (MATTERMOST_TOKEN)"}
+
+    url = f"{base_url}/api/v4/posts"
+    headers = {"Authorization": f"Bearer {mm_token}", "Content-Type": "application/json"}
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                url, headers=headers, json={"channel_id": chat_id, "message": message}
+            ) as resp:
+                if resp.status in (200, 201):
+                    data = await resp.json()
+                    return {
+                        "success": True,
+                        "platform": "mattermost",
+                        "chat_id": chat_id,
+                        "message_id": data.get("id"),
+                    }
+                body = await resp.text()
+                return {"error": f"Mattermost API error ({resp.status}): {body}"}
+    except Exception as e:
+        return {"error": f"Mattermost send failed: {e}"}
+
+
+async def _send_homeassistant(extra, token, chat_id, message):
+    """Send a persistent notification via Home Assistant REST API."""
+    try:
+        import aiohttp
+    except ImportError:
+        return {"error": "aiohttp not installed. Run: pip install aiohttp"}
+    import uuid
+
+    hass_url = (
+        extra.get("url", "") or os.getenv("HASS_URL", "http://homeassistant.local:8123")
+    ).rstrip("/")
+    hass_token = token or os.getenv("HASS_TOKEN", "")
+
+    if not hass_token:
+        return {"error": "Home Assistant token not configured (HASS_TOKEN)"}
+
+    url = f"{hass_url}/api/services/persistent_notification/create"
+    headers = {"Authorization": f"Bearer {hass_token}", "Content-Type": "application/json"}
+    payload: dict = {"title": "Hermes Agent", "message": message}
+    if chat_id:
+        payload["notification_id"] = chat_id
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                url, headers=headers, json=payload,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status < 300:
+                    return {
+                        "success": True,
+                        "platform": "homeassistant",
+                        "chat_id": chat_id,
+                        "message_id": uuid.uuid4().hex[:12],
+                    }
+                body = await resp.text()
+                return {"error": f"Home Assistant API error ({resp.status}): {body}"}
+    except Exception as e:
+        return {"error": f"Home Assistant send failed: {e}"}
 
 
 def _check_send_message():
