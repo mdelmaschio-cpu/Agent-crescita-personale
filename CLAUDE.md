@@ -106,7 +106,7 @@ hermes-agent/
 │   ├── browser_tool.py       # Browserbase automation
 │   ├── delegate_tool.py      # Subagent spawning
 │   ├── code_execution_tool.py# Sandboxed Python execution
-│   ├── mcp_tool.py           # MCP client (~1050 lines)
+│   ├── mcp_tool.py           # MCP client (~1800 lines)
 │   ├── memory_tool.py        # Persistent memory management
 │   ├── vision_tools.py       # Image analysis
 │   ├── tts_tool.py           # Text-to-speech (ElevenLabs, edge-tts)
@@ -154,11 +154,15 @@ hermes-agent/
 ├── honcho_integration/   # Cross-session user modeling (Honcho)
 ├── skills/               # Bundled skills (copied to ~/.hermes/skills/ on install)
 ├── optional-skills/      # Official optional skills (not activated by default)
+├── docs/                 # ACP setup, Honcho integration spec, migration notes, skins
+├── scripts/              # Dev/release helper scripts
 ├── mini-swe-agent/       # Submodule: terminal execution backend
 ├── tinker-atropos/       # Submodule: RL training environments
 ├── tests/                # Pytest suite (~325 test files)
 └── website/              # Docusaurus documentation site
 ```
+
+Other top-level files worth knowing about: `hermes_constants.py`, `hermes_time.py`, `utils.py`, `mini_swe_runner.py`, `minisweagent_path.py`, `rl_cli.py`, `requirements.txt`, `setup-hermes.sh`, `cli-config.yaml.example`, the `hermes` wrapper script, and per-release notes (`RELEASE_v0.2.0.md`, etc.).
 
 ---
 
@@ -182,7 +186,7 @@ run_agent.py, cli.py, batch_runner.py, environments/
 
 ### Agent Loop (run_agent.py)
 
-Entirely synchronous (`run_conversation()` → `_run_agent_loop()`):
+Entirely synchronous, living inside `AIAgent.run_conversation()` (the `while api_call_count < self.max_iterations...` loop). Tool calls are dispatched via `_execute_tool_calls`, which fans out to `_execute_tool_calls_concurrent` or `_execute_tool_calls_sequential`, with `_get_budget_warning` / `_handle_max_iterations` managing the iteration budget. Simplified shape:
 
 ```python
 while api_call_count < max_iterations and iteration_budget.remaining > 0:
@@ -395,7 +399,7 @@ All platforms share `gateway/session.py` (`SessionStore`) for conversation persi
 
 ## Bundled Skills
 
-`skills/` contains 27 categories copied to `~/.hermes/skills/` on install. Each skill has `SKILL.md` (LLM instructions) + `commands.sh` (shell commands) + optional `.RULES`.
+`skills/` contains 24 categories copied to `~/.hermes/skills/` on install (plus an `index-cache/` dir of scraped Skills Hub indexes — not a skill category itself). Each skill has `SKILL.md` (LLM instructions) + `commands.sh` (shell commands) + optional `.RULES`.
 
 | Category | Skills |
 |----------|--------|
@@ -406,6 +410,10 @@ All platforms share `gateway/session.py` (`SessionStore`) for conversation persi
 | `data-science/` | Pandas, visualization, data analysis |
 | `apple/`, `media/`, `music-creation/` | macOS/media-specific utilities |
 | `gaming/`, `leisure/` | Entertainment and hobby-oriented skills |
+| `autonomous-ai-agents/`, `creative/`, `diagramming/`, `dogfood/` | Agent orchestration, creative generation, diagrams, internal dogfooding |
+| `domain/`, `email/`, `feeds/`, `gifs/` | Domain lookups, email workflows, RSS/feeds, GIF creation |
+| `inference-sh/`, `mcp/`, `mlops/`, `note-taking/` | inference.sh integration, MCP helpers, MLOps, notes |
+| `smart-home/`, `social-media/` | Home automation, social posting |
 
 `optional-skills/` holds official but niche/heavyweight integrations (blockchain, health, security, MCP-heavy) — not activated by default, discoverable via `hermes skills browse`.
 
@@ -463,11 +471,21 @@ Do not add `async def` to tool handlers — the synchronous boundary is intentio
 | `[modal]` | `swe-rex[modal]` — Modal serverless backend |
 | `[daytona]` | `daytona` — Daytona serverless backend |
 | `[messaging]` | `python-telegram-bot`, `discord.py`, `slack-bolt`, `aiohttp` |
+| `[slack]` | Slack-only messaging deps |
+| `[matrix]` | Matrix/Element gateway deps |
+| `[dingtalk]` | DingTalk gateway deps |
+| `[sms]` | SMS gateway deps |
+| `[homeassistant]` | Home Assistant integration deps |
 | `[cron]` | `croniter` — Job scheduling |
+| `[cli]` | `simple-term-menu` and other CLI extras |
+| `[pty]` | PTY-backed terminal support |
 | `[tts-premium]` | `elevenlabs` — Premium TTS |
 | `[voice]` | `sounddevice`, `numpy` — Voice input/output |
 | `[mcp]` | `mcp>=1.2.0` — Model Context Protocol |
+| `[honcho]` | Honcho cross-session user modeling |
+| `[acp]` | `agent-client-protocol` — IDE integration |
 | `[rl]` | `atroposlib`, `tinker`, `fastapi`, `uvicorn`, `wandb` |
+| `[yc-bench]` | Benchmark harness deps |
 | `[all,dev]` | All extras + `pytest`, `pytest-xdist`, `pytest-asyncio` |
 
 **Node.js** (`package.json`): `agent-browser ^0.13.0` — required for Browserbase automation (`tools/browser_tool.py`). Node ≥ 18 required.
@@ -478,7 +496,7 @@ Do not add `async def` to tool handlers — the synchronous boundary is intentio
 
 ```
 tests/
-├── test_*.py               # ~50 root-level tests (agent loop, CLI, model tools, etc.)
+├── test_*.py               # ~80 root-level tests (agent loop, CLI, model tools, etc.)
 ├── agent/                  # Agent internals (prompt builder, compressor, etc.)
 ├── tools/                  # Tool-level tests (one file per tool)
 ├── gateway/                # Platform adapter tests (20+ files)
